@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xg2010g-flashkit"
+version = "0.1.0"
+description = "Checkpointed stock XG2010G backup and migration to naoki66 UBI firmware"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = ["paramiko>=5.1,<6"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+]
+
+[project.scripts]
+xg2010g-flash = "xg2010g_flashkit.entrypoint:main"
+
+[tool.setuptools.packages.find]
+include = ["xg2010g_flashkit*"]
+
+[tool.setuptools]
+include-package-data = false
