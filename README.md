@@ -1,10 +1,27 @@
 # XG2010G Flashkit
 
-从**已有原厂 root SSH** 出发，备份 Gemtek/Brightspeed XG2010G，迁移引导和分区布局，再安装 **naoki66 20261129-98f6bc3a** 的统一 Python 命令行工具。
+备份 Gemtek/Brightspeed XG2010G，迁移引导和分区布局，再安装 **naoki66 20261129-98f6bc3a** 的统一 Python 命令行工具。
 
-宿主机只需 Python、pip 及通过 pip 安装的 Python 依赖；运行时不调用系统 `ssh`、`scp`、`curl`、`tar`，不需要 Git。SSH 使用 Paramiko，HTTP、下载、校验和状态管理使用 Python 标准库。刷机流程以已有原厂 root 为前提；另有独立的可选 root 子命令，只有明确运行时才会改变原厂账户/SSH 配置。
+如果你手上只有原厂 Web 管理员密码、还没有 root，本工具可以先把 root 拿到手：它走的是厂商自带的 TR-181 接口和系统内的 `aec_cli`，不需要串口、不用拆机、也不依赖任何内存破坏漏洞。拿不到 root 时刷机无法进行，所以这一段被做成了正式入口，而不是附加脚本。
 
-当前版本为 **Alpha**：其底层分步流程已在一台对应型号上完成刷机、回读和重启验证；重新封装的统一入口目前通过本地/模拟测试，**尚未再次在实机执行完整刷写**。Windows/Linux/macOS CI 已配置，不能据此宣称三个平台均已实机通过。首次使用请采用下面的分段流程，并保留原始工作目录。
+宿主机只需 Python、pip 及通过 pip 安装的 Python 依赖；运行时不调用系统 `ssh`、`scp`、`curl`、`tar`，不需要 Git。SSH 使用 Paramiko，HTTP、下载、校验和状态管理使用 Python 标准库。
+
+整体是两段，**都可以按需只用其中一段**：
+
+```
+原厂 Web 密码 ──(root 模块)──► 原厂 root SSH ──(刷机模块)──► 新系统
+                                    ▲
+                        已自行具备 root 可直接从这里开始
+```
+
+两段互不隐式调用：`flash` 不会顺带跑 `enable` 或 `root`，root 模块也不会自动刷固件。
+
+当前版本为 **Alpha**：两段的实机验证程度不同，请分别看：
+
+- **root 段**：底层操作已在一台对应型号上完成，从 Web 密码取得 uid 0、设置 root 密码并在重启后验证；重新封装的 root 入口尚未完整实机验收。维护账号超时和重启后的行为见下文。
+- **刷机段**：底层分步流程已在一台对应型号上完成刷机、回读和重启验证；重新封装的统一入口目前只跑了本地/模拟测试，**尚未再次在实机执行完整刷写**。
+
+Windows/Linux/macOS CI 已配置，不能据此宣称三个平台均已实机通过。首次使用请采用下面的分段流程，并保留原始工作目录。
 
 ## 支持范围
 
@@ -56,28 +73,53 @@ Windows 没有 `py` 启动器时，可用已经安装的 Python 3.10+ 的 `pytho
 
 后面的命令以 macOS/Linux 为例。Windows 将开头的 `.venv/bin/python` 换成 `.\.venv\Scripts\python.exe`；所有子命令、选项和数据格式相同。
 
-## 可选的原厂 root 入口
+## 第一段：从 Web 密码获取原厂 root
 
-已经具备原厂 root SSH 时，直接进入备份步骤即可。统一入口也保留了独立 root 模块的命令：
+只有原厂 Web 管理员密码时从这里开始。已具备可用的原厂 root SSH 可跳过本节，直接去看「第二段：备份与刷机」。
 
-| 命令 | 作用 |
-|---|---|
-| `inspect` | 检查原厂 SSH 是否在受限环境中 |
-| `enable` | 启用原厂 SSH 与维护账户，会改原厂配置 |
-| `root` | 执行 root 获取并设置 root 密码，会改原厂配置 |
-| `root-status` | 查看 root 模块的本地状态 |
-| `verify-root` | 在线检查 root 登录是否到达真实根文件系统 |
+### 这条路能拿到什么、又会在什么时候丢
+
+值得先了解，因为这些行为来自固件本身，不是工具的缺陷：
+
+- 拿到的是 `uid=0` 的真实根文件系统，`/` 挂载为 overlayfs，工具齐全。
+- 原厂固件另有一个 8 MiB 的 `/mnt/chroot` tmpfs，只有 23 个 busybox applet 和 `admin` 一个账号。**这台机器上存在两个完全不同的 `/`**，登录后落在哪个取决于维护账户是否启用。
+- 维护账户的启用标志 `User.5.Enable` **不持久化**。**设备重启**或**闲置 15 分钟**（`X_AXON_RemoteAccessEnableTimeout=900`）都会让它回到 `0`，dropbear 随之退回 chroot，届时 root 和 a_maint 都登不上。
+- **root 密码本身不会丢**，它写在 overlay 的 `/etc/shadow`，重启后依然有效；丢的只是「能登进去」这个条件。
+
+发现登不上时，可先尝试重新运行 `root`。如果 SSH 仍处于受限环境或原厂配置接口返回异常，应停止并排查；此前实机遇到此情况时需要重启才能恢复。细节见 [原厂 root 模块说明](docs/ROOT_BOOTSTRAP.md)。
+
+### 命令
+
+| 命令 | 作用 | 是否改动设备 |
+|---|---|---|
+| `inspect` | 判断 SSH 落在真实根还是 chroot，并给出判定依据 | 只读 |
+| `enable` | 启用 SSH 与维护账户，并读出维护密码 | 改原厂配置 |
+| `root` | 取得 uid 0 并设置持久的 root 密码 | 改原厂配置 |
+| `root-status` | 查看本地记录的获取状态 | 只读 |
+| `verify-root` | 在线检查 root 登录是否到达真实根 | 只读 |
 
 ```sh
-.venv/bin/python -m xg2010g_flashkit root --help
-.venv/bin/python -m xg2010g_flashkit inspect --work-dir ../xg2010g-data/sample-root
+.venv/bin/python -m xg2010g_flashkit inspect --work-dir ../xg2010g-data/sample
+.venv/bin/python -m xg2010g_flashkit root    --work-dir ../xg2010g-data/sample
+.venv/bin/python -m xg2010g_flashkit verify-root --work-dir ../xg2010g-data/sample
 ```
 
-所有模块均可使用 `--work-dir` 指定仓库之外的数据目录；root 模块同时保留旧的 `--work` 别名。root 模块需要原厂 Web 管理凭据，省略密码选项时交互输入，不把管理密码、维护密码或新 root 密码以明文写入状态文件。`status` 和 `verify` 保留给迁移记录及离线备份核验，因此在线 root 检查请使用 `verify-root`。`flash` 不会隐式运行 `enable` 或 `root`，root 模块也不会自动刷固件。
+`inspect` 需要原厂 SSH 已启用；如果只有 Web 密码且 SSH 未启用，可先运行 `root`，它会尝试启用 SSH。省略密码选项时会交互询问所需密码，不回显也不写入记录。
+首次连到未知 SSH 指纹时工具会停下来显示指纹，核对后用 `--accept-host-key SHA256:...` 明确接受；`inspect` 阶段就会碰到这一步。
 
-root 模块首次遇到未知 SSH 指纹时会停止并显示指纹，核对后用 `--accept-host-key` 明确接受。详细机制见 [原厂 root 模块说明](docs/ROOT_BOOTSTRAP.md)。
+> `status` 和 `verify` 是**刷机模块**的离线检查命令。root 模块用 `root-status` 和 `verify-root`，这两个名字是刻意的，避免两段混淆。
 
-## 连接和工作目录
+### 密码规则
+
+新 root 密码只能用 `[A-Za-z0-9._~!@^*()+-]`，8–64 位。这是当前工具采用的保守限制；新密码通过 SSH stdin 传给 `chpasswd`。此前原厂 Web 配置接口对特殊字符的处理异常，不能据此推断 `chpasswd` 有相同问题。
+
+Web 管理密码、维护密码和新 root 密码都不会以明文写入状态文件；省略密码选项时交互输入。
+
+## 第二段：备份与刷机
+
+这一段从可用的原厂 root SSH 出发。
+
+### 连接和工作目录
 
 1. 使用原装或与机身额定规格匹配的**圆口 DC 电源**，宿主机通过网线直连。Type-C 供电下曾出现只有 1G LAN4 工作、10G/2.5G PHY 初始化失败的匹配案例，参见 [上游问题 #13](https://github.com/pbs05/ponwrt/issues/13)。本工具不尝试通过改 GPIO 或驱动补偿供电问题。
 2. 原厂系统与 U-Boot 恢复阶段默认使用 `192.168.0.1`；将宿主机网卡设为 `192.168.0.2/24`。原厂 root 必须能访问真实文件系统和 `/dev/mtd*`，仅能登录受限 admin/chroot 不够。
@@ -86,9 +128,9 @@ root 模块首次遇到未知 SSH 指纹时会停止并显示指纹，核对后�
 
 以下统一使用 `--work-dir ../xg2010g-data/sample`。它包含本机 PON 身份、校准、配置和可能的认证信息，请像设备凭据一样保存；不要上传到公共仓库或作为 issue 附件。
 
-## 分段执行
+### 分段执行
 
-### 1. 准备公共文件
+#### 1. 准备公共文件
 
 ```sh
 .venv/bin/python -m xg2010g_flashkit prepare --work-dir ../xg2010g-data/sample
@@ -96,7 +138,7 @@ root 模块首次遇到未知 SSH 指纹时会停止并显示指纹，核对后�
 
 只下载并验证四份固定发布物，不连接光猫。已有文件必须大小和 SHA-256 一致；不会覆盖已有错误文件。离线使用时，把匹配的四份发布物放入工作目录的 `artifacts/`，后续命令加 `--offline`。
 
-### 2. 只做原厂备份
+#### 2. 只做原厂备份
 
 ```sh
 .venv/bin/python -m xg2010g_flashkit backup --work-dir ../xg2010g-data/sample --bind-address 192.168.0.2
@@ -105,7 +147,7 @@ root 模块首次遇到未知 SSH 指纹时会停止并显示指纹，核对后�
 
 首次 SSH 连接会要求核对设备主机指纹，并交互输入 root 密码。备份阶段只读分区、OOB、UBI 卷和配置，不启动迁移器，不加载解锁模块、不刷写或重启。
 
-### 3. 迁移引导，停在整片快照检查点
+#### 3. 迁移引导，停在整片快照检查点
 
 ```sh
 .venv/bin/python -m xg2010g_flashkit flash --work-dir ../xg2010g-data/sample --bind-address 192.168.0.2 --stop-after snapshot
@@ -115,7 +157,7 @@ root 模块首次遇到未知 SSH 指纹时会停止并显示指纹，核对后�
 
 **这个命令会修改引导。** 工具上传并启动 Stock2UBI，确认 MTD 解锁成功，提交 BL2/FIP，等待重启进入 U-Boot，然后下载 512 MiB 主区快照，核对本机 DSD、uenv 和预期 BL2。成功后停在恢复页，尚未重建最终 UBI。
 
-### 4. 安装系统，停在启动前
+#### 4. 安装系统，停在启动前
 
 ```sh
 .venv/bin/python -m xg2010g_flashkit resume --work-dir ../xg2010g-data/sample --bind-address 192.168.0.2 --stop-after install
@@ -123,7 +165,7 @@ root 模块首次遇到未知 SSH 指纹时会停止并显示指纹，核对后�
 
 顺序为：**重建 UBI → 再写 FIP → 恢复本机 DSD 到 factory → 写目标系统 → 独立回读三个卷并核对 SHA-256**。重建 UBI 会清除原厂系统、原 uenv/DSD 和临时 FIP，因此中间不能主动断电或重启。
 
-### 5. 启动并验证目标系统
+#### 5. 启动并验证目标系统
 
 ```sh
 .venv/bin/python -m xg2010g_flashkit resume --work-dir ../xg2010g-data/sample --bind-address 192.168.0.2 --production-bind-address 192.168.1.2
@@ -187,8 +229,8 @@ root 模块首次遇到未知 SSH 指纹时会停止并显示指纹，核对后�
 | 模块 | 职责 |
 |---|---|
 | `entrypoint.py` | 统一命令分发和 root 命令别名 |
+| `cli.py` / `bootstrap.py` | 原厂 root 获取：TR-181 接口、值存储读取、环境判定 |
 | `migration_cli.py` | 备份/刷机交互、密码来源、SSH 指纹确认 |
-| `cli.py` / `bootstrap.py` | 独立的可选原厂 root 流程 |
 | `ssh.py` / `stock.py` | 原生 Python SSH、原厂预检、备份及离线核验 |
 | `profiles.py` / `artifacts.py` | 固定发布元数据、下载及哈希校验 |
 | `recovery.py` | 两套 HTTP 协议、任务跟踪及分段回读 |

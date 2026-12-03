@@ -3,11 +3,14 @@
 从原厂固件的 Web 管理员密码出发，拿到可用的 root shell。整个过程不使用内存破坏漏洞，走的是厂商自己的 TR-181 接口和系统自带的本地 CLI 工具。
 
 ```
-xg2010g-flash inspect    # 判断 SSH 落在真实根还是 chroot
-xg2010g-flash enable     # 开 SSH + 启用维护账号，读出维护密码
-xg2010g-flash root       # 拿到 uid 0 并设置持久的 root 密码
-xg2010g-flash verify     # 确认 root 能登录到真实根
+xg2010g-flash inspect      # 判断 SSH 落在真实根还是 chroot
+xg2010g-flash enable       # 开 SSH + 启用维护账号，读出维护密码
+xg2010g-flash root         # 拿到 uid 0 并设置持久的 root 密码
+xg2010g-flash verify-root  # 确认 root 能登录到真实根
 ```
+
+> 注意命令名字：`verify` / `status` 属于**刷机模块**（离线核验备份、查看检查点），
+> root 模块用 `verify-root` / `root-status`，不要混用。
 
 ## ⚠️ 先说清楚：这个 root 是会掉的
 
